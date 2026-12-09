@@ -16,6 +16,7 @@
 Recurio is a free, open source Android payment planner with local reminders. The current download is **Recurio-v1.0.apk**, with service images and amounts in payment notifications. The app now displays version 1.0 throughout, with a more compact About dialog. This APK is still debug-signed; see installation details below. F-Droid publication is planned; no official listing exists yet. Current UI screenshots will be added after device verification; no mockup is presented as an app screenshot.
 
 ## Features
+- Custom installment plans with individual reminders and paid status, monthly calendar, and plan totals and remaining balance.
 - 🗓 Add, edit, pause and delete payments with one-time, weekly, monthly, quarterly or yearly recurrence.
 - 💶 Calendar-month totals and next-12-month forecasts, separated by currency. No automatic exchange conversion or bank charge verification.
 - 🔗 Share a browser link to Recurio, paste it or select a service from the searchable 145-entry catalog. Editable name suggestions recognize domains and known product paths.
@@ -36,9 +37,11 @@ External GitHub and Ko-fi actions open the browser and follow those services' ow
 ## Install and signing
 Download [Recurio-v1.0.apk](https://github.com/GiuClab/Recurio/releases/download/v1.0/Recurio-v1.0.apk) from [GitHub Releases](https://github.com/GiuClab/Recurio/releases/tag/v1.0) and open it on Android 8 or later. The release includes `SHA256SUMS.txt`.
 
-The app uses version 1.0 (versionCode 10). Version labels are read automatically from the build configuration. The About dialog groups the logo and version together, uses compact text spacing and keeps accessible link targets. Payment notifications retain their amount, currency and service image. Other app behavior is unchanged. The APK is debug-signed, not production-signed; the exact verified build is recorded in [download notes](distribution/DOWNLOAD_NOTES.md).
+The published v1.0 APK uses versionCode 10. Version labels are read automatically from the build configuration. The About dialog groups the logo and version together, uses compact text spacing and keeps accessible link targets. Payment notifications retain their amount, currency and service image. Other app behavior is unchanged. The APK is debug-signed, not production-signed; the exact verified build is recorded in [download notes](distribution/DOWNLOAD_NOTES.md).
 
 Its certificate differs from the earlier alpha APK. If Android rejects installation over that version, export any saved records before uninstalling, install the new APK and restore the backup. If no payment records have been entered, no payment backup is needed. Keep signing keys outside Git; a production signing identity is still needed for long-term distribution. See [download notes](distribution/DOWNLOAD_NOTES.md).
+
+For production signing and the transition from debug-signed v1.0, see [release signing and backup instructions](docs/release-signing.md).
 
 ## Build and verification
 Use a FLOSS JDK 17, Android SDK platform 35 and Build Tools 35.0.0:

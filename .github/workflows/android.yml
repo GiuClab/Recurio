@@ -9,7 +9,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -18,7 +20,7 @@ jobs:
         with:
           packages: platform-tools platforms;android-35 build-tools;35.0.0
       - run: chmod +x gradlew
-      - run: ./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon
+      - run: ./gradlew testDebugUnitTest lintDebug assembleDebug lintRelease assembleRelease --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: Recurio-preview-apk

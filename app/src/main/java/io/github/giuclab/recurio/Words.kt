@@ -3,6 +3,20 @@ package io.github.giuclab.recurio
 
 val languages = linkedMapOf("en" to "English", "it" to "Italiano", "de" to "Deutsch", "fr" to "Français")
 private val words = mapOf(
+ "INSTALLMENTS" to listOf("Installment plan", "Piano rateale", "Ratenplan", "Paiement échelonné"),
+ "installment" to listOf("Installment", "Rata", "Rate", "Échéance"),
+ "addInstallment" to listOf("Add installment", "Aggiungi rata", "Rate hinzufügen", "Ajouter une échéance"),
+ "invalidInstallments" to listOf("Add at least one installment and check its date, amount and reminder.", "Aggiungi almeno una rata e controlla data, importo e promemoria.", "Füge mindestens eine Rate hinzu und prüfe Datum, Betrag und Erinnerung.", "Ajoutez au moins une échéance et vérifiez sa date, son montant et son rappel."),
+ "planTotal" to listOf("Plan total", "Totale del piano", "Gesamtbetrag", "Total du plan"),
+ "paid" to listOf("Paid", "Pagato", "Bezahlt", "Payé"),
+ "remaining" to listOf("Remaining", "Residuo", "Offen", "Reste à payer"),
+ "calendar" to listOf("Calendar", "Calendario", "Kalender", "Calendrier"),
+ "previousMonth" to listOf("Previous", "Precedente", "Zurück", "Précédent"),
+ "nextMonth" to listOf("Next", "Successivo", "Weiter", "Suivant"),
+ "emptyCalendar" to listOf("No payments this month", "Nessun pagamento questo mese", "Keine Zahlungen in diesem Monat", "Aucun paiement ce mois-ci"),
+ "refreshIcon" to listOf("Refresh icon", "Aggiorna icona", "Symbol aktualisieren", "Actualiser l’icône"),
+ "refreshIconFailed" to listOf("No new icon found", "Nessuna nuova icona trovata", "Kein neues Symbol gefunden", "Aucune nouvelle icône trouvée"),
+
  "shareError" to listOf("No app is available to share this link. You can copy it instead.", "Nessuna app disponibile per condividere il link. Puoi copiarlo negli appunti.", "Keine App zum Teilen verfügbar. Du kannst den Link stattdessen kopieren.", "Aucune application disponible pour partager ce lien. Vous pouvez le copier."),
  "linkCopied" to listOf("Link copied", "Link copiato", "Link kopiert", "Lien copié"),
  "copyLink" to listOf("Copy link", "Copia link", "Link kopieren", "Copier le lien"),

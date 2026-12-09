@@ -26,7 +26,16 @@ object Backup {
   require(payments.size <= MAX_RECORDS && payments.map { it.id }.toSet().size == payments.size)
   payments.forEach { p ->
    require(p.id.length in 1..128 && p.name.isNotBlank() && p.name.length <= 120)
-   require(p.cents in 1..99999999999L && p.currency.length == 3)
+   require(p.currency.length == 3)
+   if (p.isPlan) {
+    require(p.installments.size in 1..MAX_INSTALLMENTS && p.cents == p.installments.sumOf { it.cents })
+    require(p.installments.map { it.id }.toSet().size == p.installments.size)
+    p.installments.forEach { row ->
+     require(runCatching { java.util.UUID.fromString(row.id).toString() == row.id }.getOrDefault(false))
+     require(row.cents in 1..99999999999L && acceptsCurrencyAmount(row.cents, p.currency))
+     require(row.date.year in 1900..2200 && row.daysBefore in 0..365 && row.hour in 0..23 && row.minute in 0..59)
+    }
+   } else require(p.installments.isEmpty() && p.cents in 1..99999999999L)
    require(Currency.getInstance(p.currency).defaultFractionDigits >= 0)
    require(p.anchor.year in 1900..2200 && p.daysBefore in 0..365 && p.hour in 0..23 && p.minute in 0..59)
    require(p.link.length <= 16384 && (p.link.isEmpty() || Catalog.normalizeLink(p.link) != null))
@@ -39,11 +48,20 @@ object Backup {
    override fun write(b: ByteArray, off: Int, len: Int) {require(size().toLong()+len<=MAX_BYTES);super.write(b,off,len)}
   }
   DataOutputStream(out).use { d ->
-   d.writeInt(1); d.writeInt(payments.size)
+   val version = if (payments.any { it.isPlan }) 2 else 1
+   d.writeInt(version); d.writeInt(payments.size)
    payments.forEach { p ->
     d.writeUTF(p.id); d.writeUTF(p.name); d.writeLong(p.cents); d.writeUTF(p.currency)
     d.writeLong(p.anchor.toEpochDay()); d.writeUTF(p.cycle.name); d.writeUTF(p.link)
     d.writeBoolean(p.reminder); d.writeInt(p.daysBefore); d.writeInt(p.hour); d.writeInt(p.minute); d.writeBoolean(p.active)
+    if (version == 2) {
+     d.writeInt(p.installments.size)
+     p.installments.forEach { row ->
+      d.writeUTF(row.id); d.writeLong(row.date.toEpochDay()); d.writeLong(row.cents)
+      d.writeBoolean(row.paid); d.writeBoolean(row.reminder)
+      d.writeInt(row.daysBefore); d.writeInt(row.hour); d.writeInt(row.minute)
+     }
+    }
    }
   }
   return out.toByteArray().also { require(it.size <= MAX_BYTES) }
@@ -51,11 +69,19 @@ object Backup {
  private fun decode(bytes: ByteArray): List<Payment> {
   require(bytes.size <= MAX_BYTES)
   return DataInputStream(ByteArrayInputStream(bytes)).use { d ->
-   require(d.readInt() == 1)
+   val version = d.readInt(); require(version in 1..2)
    val count = d.readInt(); require(count in 0..MAX_RECORDS)
    fun bool(): Boolean { val value = d.readUnsignedByte(); require(value in 0..1); return value == 1 }
    val payments = List(count) {
-    Payment(id=d.readUTF(), name=d.readUTF(), cents=d.readLong(), currency=d.readUTF(), anchor=LocalDate.ofEpochDay(d.readLong()), cycle=Cycle.valueOf(d.readUTF()), link=d.readUTF(), reminder=bool(), daysBefore=d.readInt(), hour=d.readInt(), minute=d.readInt(), active=bool())
+    val payment = Payment(id=d.readUTF(), name=d.readUTF(), cents=d.readLong(), currency=d.readUTF(), anchor=LocalDate.ofEpochDay(d.readLong()), cycle=Cycle.valueOf(d.readUTF()), link=d.readUTF(), reminder=bool(), daysBefore=d.readInt(), hour=d.readInt(), minute=d.readInt(), active=bool())
+    val installments = if (version == 2) {
+     val size = d.readInt(); require(size in 0..MAX_INSTALLMENTS)
+     List(size) {
+      Installment(d.readUTF(), LocalDate.ofEpochDay(d.readLong()), d.readLong(), bool(), bool(),
+       d.readInt(), d.readInt(), d.readInt())
+     }
+    } else emptyList()
+    payment.copy(installments = installments)
    }
    require(d.read() == -1); validate(payments); payments
   }

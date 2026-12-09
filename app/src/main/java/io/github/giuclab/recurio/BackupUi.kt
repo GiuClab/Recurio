@@ -107,7 +107,7 @@ import java.time.LocalDate
     runCatching {
      val store=Storage(ctx);val old=runCatching {store.read()}.getOrDefault(emptyList())
      store.write(next)
-     val scheduled=runCatching {old.forEach {Reminders.cancel(ctx,it.id)};Reminders.all(ctx)}.isSuccess
+     val scheduled=runCatching {old.forEach {Reminders.cancelPayment(ctx,it)};Reminders.all(ctx)}.isSuccess
      scheduled
     }
    }

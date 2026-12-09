@@ -1,64 +1,55 @@
-name: Publish verified APK
+name: Build signed Android release
 on:
-  push:
-    branches: [main]
-    paths: [distribution/download.json]
   workflow_dispatch:
 permissions:
   contents: read
-  actions: read
 jobs:
-  publish:
+  sign:
+    if: github.ref == 'refs/heads/main'
+    environment: android-release
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          fetch-depth: 0
-      - name: Verify build provenance and download exact APK
-        env:
-          GH_TOKEN: ${{ github.token }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-35 build-tools;35.0.0
+      - run: bash gradlew testDebugUnitTest lintRelease assembleRelease --no-daemon
+      - name: Sign and verify against the approved certificate
         shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ vars.ANDROID_KEY_ALIAS }}
+          EXPECTED_CERT: ${{ vars.ANDROID_SIGNER_SHA256 }}
         run: |
           set -euo pipefail
-          manifest=distribution/download.json
-          run=$(jq -r .run_id "$manifest")
-          artifact=$(jq -r .artifact_id "$manifest")
-          source=$(jq -r .source_commit "$manifest")
-          expected=$(jq -r .sha256 "$manifest")
-          filename=$(jq -r .filename "$manifest")
-          [[ "$run" =~ ^[0-9]+$ && "$artifact" =~ ^[0-9]+$ ]]
-          [[ "$source" =~ ^[a-f0-9]{40}$ && "$expected" =~ ^[a-f0-9]{64}$ ]]
-          [[ "$filename" =~ ^Recurio-[A-Za-z0-9.-]+\.apk$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "$RUNNER_TEMP/run.json"
-          jq -e --arg source "$source" '.conclusion == "success" and .head_sha == $source' "$RUNNER_TEMP/run.json"
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact" > "$RUNNER_TEMP/artifact.json"
-          jq -e --argjson run "$run" --arg source "$source" '.workflow_run.id == $run and .workflow_run.head_sha == $source and .expired == false' "$RUNNER_TEMP/artifact.json"
-          git diff --exit-code "$source" HEAD -- app build.gradle.kts settings.gradle.kts gradle.properties gradle catalog
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/apk.zip"
-          unzip -p "$RUNNER_TEMP/apk.zip" app-debug.apk > "$filename"
-          printf '%s  %s\n' "$expected" "$filename" > SHA256SUMS.txt
-          sha256sum --check SHA256SUMS.txt
-          unzip -t "$filename" > /dev/null
-      - name: Publish APK and checksum
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          filename=$(jq -r .filename distribution/download.json)
-          tag=$(jq -r .tag distribution/download.json)
-          title=$(jq -r .title distribution/download.json)
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
-          if gh release view "$tag" > /dev/null 2>&1; then
-            expected_tag=$(jq -r .previous_tag_commit distribution/download.json)
-            current_tag=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)
-            [[ "$current_tag" == "$expected_tag" || "$current_tag" == "$GITHUB_SHA" ]]
-            gh release upload "$tag" "$filename" SHA256SUMS.txt --clobber
-            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" -f sha="$GITHUB_SHA" -F force=true
-            gh release edit "$tag" --title "$title" --notes-file distribution/DOWNLOAD_NOTES.md --latest
-          else
-            gh release create "$tag" "$filename" SHA256SUMS.txt --target "$GITHUB_SHA" --latest --title "$title" --notes-file distribution/DOWNLOAD_NOTES.md
-          fi
+          umask 077
+          : "${KEYSTORE_B64:?Missing Android keystore}" "${KS_PASS:?Missing keystore password}"
+          : "${KEY_PASS:?Missing key password}" "${KEY_ALIAS:?Missing key alias}"
+          [[ "$EXPECTED_CERT" =~ ^[[:xdigit:]]{64}$ ]]
+          keystore=$(mktemp "$RUNNER_TEMP/recurio-keystore.XXXXXX")
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$keystore"
+          unset KEYSTORE_B64
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p signed
+          "$tools/zipalign" -P 16 -f 4 app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/recurio-aligned.apk"
+          "$tools/apksigner" sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KS_PASS --key-pass env:KEY_PASS --v4-signing-enabled false \
+            --out signed/Recurio-release.apk "$RUNNER_TEMP/recurio-aligned.apk"
+          verification=$("$tools/apksigner" verify --verbose --print-certs -Werr signed/Recurio-release.apk)
+          actual=$(awk -F ': ' '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($2)}' <<< "$verification")
+          [[ "$actual" == "${EXPECTED_CERT,,}" ]]
+          (cd signed && sha256sum Recurio-release.apk > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Recurio-signed-release
+          path: signed/
+          if-no-files-found: error
