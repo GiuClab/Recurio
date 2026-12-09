@@ -22,22 +22,30 @@ object SiteIcons {
  }.getOrDefault(false)
  private data class Response(val url: URL, val bytes: ByteArray)
 
- private fun download(url: URL, host: String, max: Int, redirects: Int = 0): Response? = try {
-  request(url, host, max, redirects)
+ private fun download(url: URL, host: String, max: Int, deadline: Long, redirects: Int = 0): Response? = try {
+  request(url, host, max, deadline, redirects)
  } catch (_: java.io.IOException) { null } catch (_: SecurityException) { null }
 
- private fun request(url: URL, host: String, max: Int, redirects: Int): Response? {
+ private fun request(url: URL, host: String, max: Int, deadline: Long, redirects: Int): Response? {
+  if (android.os.SystemClock.elapsedRealtime() >= deadline) return null
   if (url.protocol != "https" || url.host.lowercase(Locale.ROOT) !in listOf(host, "www.$host") || url.userInfo != null || url.port !in listOf(-1, 443) || !publicHost(url.host) || redirects > 3) return null
   val c = url.openConnection() as HttpURLConnection
   try {
-   c.connectTimeout = 5000; c.readTimeout = 5000; c.instanceFollowRedirects = false
+   val timeout = (deadline - android.os.SystemClock.elapsedRealtime()).coerceIn(1, 3500).toInt()
+   c.connectTimeout = timeout; c.readTimeout = timeout; c.instanceFollowRedirects = false
+   c.useCaches = false
    c.setRequestProperty("User-Agent", "Recurio/0.1 (website icon)")
    val status = c.responseCode
-   if (status in 300..399) return c.getHeaderField("Location")?.let { download(URL(url, it), host, max, redirects + 1) }
+   if (status in 300..399) return c.getHeaderField("Location")?.let { download(URL(url, it), host, max, deadline, redirects + 1) }
    if (status != 200 || c.contentLength > max) return null
    return c.inputStream.use { input ->
     val output = java.io.ByteArrayOutputStream(); val buffer = ByteArray(8192)
-    while (output.size() <= max) { val count = input.read(buffer, 0, minOf(buffer.size, max + 1 - output.size())); if (count < 0) break; output.write(buffer, 0, count) }
+    while (output.size() <= max) {
+     if (android.os.SystemClock.elapsedRealtime() >= deadline) return null
+     val count = input.read(buffer, 0, minOf(buffer.size, max + 1 - output.size()))
+     if (count < 0) break
+     output.write(buffer, 0, count)
+    }
     output.toByteArray().takeIf { it.size <= max }?.let { Response(url, it) }
    }
   } finally { c.disconnect() }
@@ -97,17 +105,63 @@ object SiteIcons {
    val size = ico.getInt(entry + 8)
    val start = ico.getInt(entry + 12)
    if (start < 6 + 16 * count || size < 8 || start > bytes.size - size) continue
-   if ((bytes[start].toInt() and 0xff) != 0x89 || ico.getInt(start + 1) != 0x0d474e50) continue
-   decodeRaster(bytes.copyOfRange(start, start + size))?.let { return it }
+   val image = if ((bytes[start].toInt() and 0xff) == 0x89 && ico.getInt(start + 1) == 0x0d474e50)
+    decodeRaster(bytes.copyOfRange(start, start + size))
+   else decodeDib(ico, start, size)
+   if (image != null) return image
   }
   return null
+ }
+
+ /** Classic 32-bit Windows favicon frames are bottom-up BGRA with an optional 1-bit mask. */
+ private fun decodeDib(ico: ByteBuffer, start: Int, size: Int): Bitmap? {
+  if (size < 40 || ico.getInt(start) != 40 || ico.getInt(start + 16) != 0) return null
+  val width = ico.getInt(start + 4)
+  val doubledHeight = ico.getInt(start + 8)
+  if (width !in 1..256 || doubledHeight !in 2..512 || doubledHeight % 2 != 0 ||
+   ico.getShort(start + 12).toInt() != 1 || ico.getShort(start + 14).toInt() != 32) return null
+  val height = doubledHeight / 2
+  val pixelBytes = width * height * 4
+  if (size < 40 + pixelBytes) return null
+  val maskStride = (width + 31) / 32 * 4
+  val hasMask = size >= 40 + pixelBytes + maskStride * height
+  val pixels = IntArray(width * height)
+  for (y in 0 until height) {
+   val source = start + 40 + (height - 1 - y) * width * 4
+   for (x in 0 until width) pixels[y * width + x] = ico.getInt(source + x * 4)
+  }
+  if (pixels.none { it ushr 24 != 0 }) {
+   for (y in 0 until height) for (x in 0 until width) {
+    val mask = start + 40 + pixelBytes + (height - 1 - y) * maskStride
+    val transparent = hasMask && (ico.get(mask + x / 8).toInt() and (0x80 shr (x % 8))) != 0
+    if (!transparent) pixels[y * width + x] = pixels[y * width + x] or (0xff shl 24)
+   }
+  }
+  return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+ }
+
+ private fun save(ctx: Context, host: String, bitmap: Bitmap) {
+  val target = cacheFile(ctx.filesDir, host)
+  target.parentFile?.mkdirs()
+  val file = AtomicFile(target)
+  val stream = file.startWrite()
+  try {
+   check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
+   file.finishWrite(stream)
+  } catch (e: Exception) {
+   file.failWrite(stream)
+   throw e
+  }
  }
 
  private val locks = List(16) { Any() }
  private val retryAfter = android.util.LruCache<String, Long>(256)
 
  fun load(ctx: Context, host: String): Bitmap? = synchronized(locks[(host.hashCode() and Int.MAX_VALUE) % locks.size]) {
-  cached(ctx, host)?.let { return@synchronized it }
+  cached(ctx, host)?.let {
+   if (!cacheFile(ctx.filesDir, host).isFile) runCatching { save(ctx, host, it) }
+   return@synchronized it
+  }
   if ((retryAfter.get(host) ?: 0L) > android.os.SystemClock.elapsedRealtime()) return@synchronized null
   refreshLocked(ctx, host)
  }
@@ -117,28 +171,19 @@ object SiteIcons {
  }
 
  private fun refreshLocked(ctx: Context, host: String): Bitmap? = runCatching {
+  val deadline = android.os.SystemClock.elapsedRealtime() + 15_000
   val origins = listOf(URL("https://$host/"), URL("https://www.$host/"))
   val attempted = mutableSetOf<String>()
   for (origin in origins) {
-   val page = download(origin, host, 262144)
+   val page = download(origin, host, 262144, deadline)
    val candidates = page?.let(::iconLinks).orEmpty() + listOf(
     URL(origin, "/favicon.ico"), URL(origin, "/favicon.png"), URL(origin, "/apple-touch-icon.png")
    )
    for (url in candidates) {
     if (!attempted.add(url.toExternalForm())) continue
-    val response = download(url, host, 524288) ?: continue
+    val response = download(url, host, 524288, deadline) ?: continue
     val bitmap = decodeIcon(response.bytes) ?: continue
-    val target = cacheFile(ctx.filesDir, host)
-    target.parentFile?.mkdirs()
-    val file = AtomicFile(target)
-    val stream = file.startWrite()
-    try {
-     check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
-     file.finishWrite(stream)
-    } catch (e: Exception) {
-     file.failWrite(stream)
-     throw e
-    }
+    save(ctx, host, bitmap)
     retryAfter.remove(host)
     return@runCatching bitmap
    }
