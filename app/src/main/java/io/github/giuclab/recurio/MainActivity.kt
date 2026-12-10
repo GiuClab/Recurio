@@ -29,6 +29,8 @@ import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
@@ -37,6 +39,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.*
 import java.time.format.DateTimeFormatter
 import java.text.NumberFormat
@@ -49,6 +53,7 @@ val Border = Color(0xFFDFE3ED)
 
 class MainActivity: ComponentActivity() {
  private var shared by mutableStateOf<String?>(null)
+ private val iconRevisions = mutableStateMapOf<String, Int>()
  private var focusedPayment by mutableStateOf<String?>(null)
  private var notificationEnabled by mutableStateOf(true)
  private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { notificationEnabled = NotificationManagerCompat.from(this).areNotificationsEnabled() }
@@ -105,10 +110,12 @@ class MainActivity: ComponentActivity() {
     shared = null
    }
   }
-  fun persist(next: List<Payment>, removed: String? = null): Boolean {
-   return try { store.write(next); payments = next; removed?.let { Reminders.cancel(this, it) }; runCatching { Reminders.all(this) }; true }
+  fun persist(next: List<Payment>, previous: Payment? = null): Boolean {
+   return try { store.write(next); payments = next; runCatching { previous?.let { Reminders.cancelPayment(this, it) }; Reminders.all(this) }; true }
    catch (_: Exception) { message = t("writeError"); false }
   }
+  var calendar by remember { mutableStateOf(false) }
+  var summaryId by rememberSaveable { mutableStateOf<String?>(null) }
   Surface(modifier = Modifier.fillMaxSize(), color = Background) {
    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -119,7 +126,7 @@ class MainActivity: ComponentActivity() {
     LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
      item { Text(t("tagline"), color = Muted) }
      if (readError) item { Text(t("readError"), color = MaterialTheme.colorScheme.error) }
-     if (!notificationEnabled && payments.any { it.reminder && it.active }) item { Card { Column(Modifier.padding(16.dp)) { Text(t("disabled")); TextButton(onClick = { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) }) { Text(t("notifications")) } } } }
+     if (!notificationEnabled && payments.any { p -> p.active && p.scheduledPayments().any { it.reminder } }) item { Card { Column(Modifier.padding(16.dp)) { Text(t("disabled")); TextButton(onClick = { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) }) { Text(t("notifications")) } } } }
      item {
       Card(colors = CardDefaults.cardColors(containerColor = Blue), shape = RoundedCornerShape(16.dp)) {
        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -143,6 +150,7 @@ class MainActivity: ComponentActivity() {
      item {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
        Text(t("upcoming"), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+       TextButton(onClick = { calendar = true }) { Text(t("calendar")) }
        Box {
         OutlinedButton(onClick = { orderMenu = true }, shape = RoundedCornerShape(10.dp)) { Text("${t("sort")}: ${t(if (order == PaymentOrder.DUE) "sortDue" else "sortService")} ▾") }
         DropdownMenu(orderMenu, { orderMenu = false }) {
@@ -155,13 +163,17 @@ class MainActivity: ComponentActivity() {
      }
      if (payments.isEmpty()) item { OutlinedCard(shape = RoundedCornerShape(14.dp)) { Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Text(t("empty"), fontWeight = FontWeight.SemiBold); Text(t("emptyHelp"), color = Muted) } } }
      items(orderedPayments(payments, order, LocalDate.now(), lang), key = { it.id }) { p ->
-      OutlinedCard(onClick = { if (!readError) editor = p }, shape = RoundedCornerShape(14.dp), colors = CardDefaults.outlinedCardColors(containerColor = Color.White)) {
+      OutlinedCard(onClick = { if (p.isPlan) summaryId = p.id else if (!readError) editor = p }, shape = RoundedCornerShape(14.dp), colors = CardDefaults.outlinedCardColors(containerColor = Color.White)) {
        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
          SiteIcon(p.link, p.name, allowIconNetwork)
-         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) { Text(p.name, fontWeight = FontWeight.SemiBold); Text(t(p.cycle.name), color = Muted, fontSize = 12.sp) }
+         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) { Text(p.name, fontWeight = FontWeight.SemiBold); if (!p.isPlan) Text(t(p.cycle.name), color = Muted, fontSize = 12.sp) }
          Text(money(p.cents, p.currency, lang), fontWeight = FontWeight.Bold)
+         if (p.isPlan) TextButton(onClick = { summaryId = p.id }) { Text("+", modifier = Modifier.semantics {
+          contentDescription = t("showInstallments")
+         }) }
         }
+        if (!p.isPlan) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
          if(p.reminder) {
           Text("${t("reminder")} ${"%02d:%02d".format(Locale.ROOT,p.hour,p.minute)}",color=Muted,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -175,6 +187,7 @@ class MainActivity: ComponentActivity() {
          else Spacer(Modifier.weight(1f))
          TextButton(onClick = { editor = p }, enabled = !readError) { Text(t("editShort"), fontSize = 12.sp) }
         }
+        }
        }
       }
      }
@@ -182,13 +195,23 @@ class MainActivity: ComponentActivity() {
     }
    }
   }
+  payments.firstOrNull { it.id == summaryId }?.let { plan ->
+   InstallmentSummary(plan, lang, onClose = { summaryId = null },
+    onEdit = { summaryId = null; editor = plan }, canEdit = !readError, onOpenLink = { open(plan.link, lang) })
+  }
+  if (calendar) PaymentCalendar(payments, lang, onClose = { calendar = false }, onOpen = {
+   calendar = false
+   if (!readError) editor = it
+  })
   if (editor != null) PaymentEditor(editor!!, lang, allowIconNetwork, onDismiss = { editor = null }, onSave = { p ->
    val next = payments.filterNot { it.id == p.id } + p
-   try {
-    store.write(next); Reminders.cancel(this@MainActivity, p.id); payments = next
-    runCatching { Reminders.all(this@MainActivity) }; editor = null; if (p.reminder) requestNotifications()
-   } catch (_: Exception) { message = t("writeError") }
-  }, onDelete = if (payments.any { it.id == editor!!.id }) ({ val id = editor!!.id; if (persist(payments.filterNot { it.id == id }, id)) editor = null }) else null)
+   if (persist(next, payments.firstOrNull { it.id == p.id })) {
+    editor = null
+    if (p.active && p.scheduledPayments().any { it.reminder }) requestNotifications()
+   }
+  }, onDelete = payments.firstOrNull { it.id == editor!!.id }?.let { previous ->
+   { if (persist(payments.filterNot { it.id == previous.id }, previous)) editor = null }
+  })
   if (chooseLanguage) AlertDialog(onDismissRequest = {}, title = { Text("Choose your language") }, text = { Column { languages.forEach { (code, name) -> TextButton(onClick = { lang = code; store.prefs.edit { putString("language", code) }; chooseLanguage = false; showGuide = true }) { Text(name) } } } }, confirmButton = {})
   if (showGuide) IntroGuide(lang,onOpen={link -> open(link,lang)}) {
    showGuide = false
@@ -226,16 +249,20 @@ class MainActivity: ComponentActivity() {
   if (showIconLicense) AlertDialog(onDismissRequest = { showIconLicense = false }, title = { Text(t("iconLicense")) }, text = { Text(remember { assets.open("third-party-notices.txt").bufferedReader().use { it.readText() } }, modifier = Modifier.verticalScroll(rememberScrollState()), fontSize = 12.sp) }, confirmButton = { TextButton(onClick = { showIconLicense = false }) { Text("OK") } })
   if (message != null) AlertDialog(onDismissRequest = { message = null }, text = { Text(message!!) }, confirmButton = { TextButton(onClick = { message = null }) { Text("OK") } })
  }
- @Composable private fun SiteIcon(link: String, name: String, enabled: Boolean) {
+ @Composable private fun SiteIcon(link: String, name: String, enabled: Boolean, debounce: Boolean = false) {
   val host = Catalog.host(link)
   val localIcon = when (Catalog.recognize(link)?.id) {
    "github" -> R.drawable.ic_service_github
    "github-copilot" -> R.drawable.ic_service_copilot
    else -> null
   }
-  val bitmap by produceState<android.graphics.Bitmap?>(null, host, enabled, localIcon) {
+  val revision = host?.let { iconRevisions[it] }
+  val bitmap by produceState<android.graphics.Bitmap?>(null, host, enabled, localIcon, revision) {
    value = null
-   if (enabled && host != null && localIcon == null) value = withContext(Dispatchers.IO) { SiteIcons.load(this@MainActivity, host) }
+   if (enabled && host != null && localIcon == null) {
+    if (debounce) delay(450)
+    value = withContext(Dispatchers.IO) { SiteIcons.load(this@MainActivity, host) }
+   }
   }
   Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFFEDF1FD), modifier = Modifier.size(44.dp)) {
    Box(contentAlignment = Alignment.Center) {
@@ -256,32 +283,57 @@ class MainActivity: ComponentActivity() {
   var active by remember { mutableStateOf(initial.active) }; var error by remember { mutableStateOf<String?>(null) }; var delete by remember { mutableStateOf(false) }
   var catalogOpen by remember { mutableStateOf(false) }; var catalogQuery by remember { mutableStateOf("") }
   var cycles by remember { mutableStateOf(false) }; var currencyMenu by remember { mutableStateOf(false) }
+  var reference by remember { mutableStateOf(initial.reference) }
+  var rows by remember { mutableStateOf(initial.installments.map { InstallmentDraft(it) }) }
+  val plan = cycle == Cycle.INSTALLMENTS
+  val iconHost = Catalog.host(link)
+  val bundledIcon = Catalog.recognize(link)?.id in setOf("github", "github-copilot")
+  val iconScope = rememberCoroutineScope()
+  var refreshingIcon by remember(iconHost) { mutableStateOf(false) }
+  var failedIcon by remember(iconHost) { mutableStateOf(false) }
   val t: (String) -> String = { tr(lang, it) }
   androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
    Surface(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), color = Background) {
     Column(Modifier.fillMaxSize().imePadding()) {
      Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) { TextButton(onClick = onDismiss) { Text(t("cancel")) }; Text(t(if (onDelete == null) "add" else "edit"), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); TextButton(onClick = {
-      val cents = parseCents(amount); val curr = currency.trim().uppercase(Locale.ROOT)
+      val curr = currency.trim().uppercase(Locale.ROOT)
+      val installments = if (plan) rows.mapNotNull { it.validated(curr) } else emptyList()
+      val cents = if (plan) installments.sumOf { it.cents } else parseCents(amount)
       val validCurrency = runCatching { Currency.getInstance(curr) }.isSuccess
-      val advance = if (reminder) days.trim().toIntOrNull() else initial.daysBefore
+      val advance = if (!plan && reminder) days.trim().toIntOrNull() else initial.daysBefore
       val normalizedLink = if (link.isBlank()) "" else Catalog.normalizeLink(link)
       error = when {
        name.isBlank() || name.length > 120 -> "invalidName"
+       plan && (rows.isEmpty() || installments.size != rows.size) -> "invalidInstallments"
        cents == null || !acceptsCurrencyAmount(cents, curr) -> "invalidAmount"
        !validCurrency -> "invalidCurrency"
        normalizedLink == null -> "invalidLink"
        advance == null || advance !in 0..365 -> "invalidDays"
        else -> null
       }
-      if (error == null) onSave(initial.copy(name = name.trim(), cents = cents!!, currency = curr, anchor = date, cycle = cycle, link = normalizedLink!!, reminder = reminder, daysBefore = advance!!, hour = hour, minute = minute, active = active))
+      if (error == null) onSave(initial.copy(name = name.trim(), cents = cents!!, currency = curr, anchor = installments.minOfOrNull { it.date } ?: date, cycle = cycle, link = normalizedLink!!, reminder = reminder, daysBefore = advance!!, hour = hour, minute = minute, active = active, installments = installments, reference = reference))
      }) { Text(t("save"), fontWeight = FontWeight.Bold) } }
      Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-      Row(verticalAlignment = Alignment.CenterVertically) { SiteIcon(link, name, icons); Text(name.ifBlank { "Recurio" }, Modifier.padding(start = 12.dp), fontSize = 23.sp, fontWeight = FontWeight.Bold) }
+      Row(verticalAlignment = Alignment.CenterVertically) { SiteIcon(link, name, icons, debounce = true); Text(name.ifBlank { "Recurio" }, Modifier.padding(start = 12.dp), fontSize = 23.sp, fontWeight = FontWeight.Bold) }
+      if (icons && iconHost != null && !bundledIcon) {
+       TextButton(enabled = !refreshingIcon, onClick = {
+        refreshingIcon = true
+        failedIcon = false
+        iconScope.launch {
+         val result = withContext(Dispatchers.IO) { SiteIcons.refresh(this@MainActivity, iconHost) }
+         if (result != null) iconRevisions[iconHost] = (iconRevisions[iconHost] ?: 0) + 1
+         else failedIcon = true
+         refreshingIcon = false
+        }
+       }) { Text(t("refreshIcon")) }
+       if (refreshingIcon) LinearProgressIndicator(Modifier.fillMaxWidth())
+       if (failedIcon) Text(t("refreshIconFailed"), color = Muted)
+      }
       if (link.isNotBlank()) Text(t("recognize"), color = Muted, fontSize = 12.sp)
       OutlinedButton(onClick = { catalogQuery = ""; catalogOpen = true }, modifier = Modifier.fillMaxWidth()) { Text(t("chooseService")) }
       OutlinedTextField(name, { name = it; nameManuallyEdited = it.isNotBlank() }, label = { Text(t("name")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
       Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-       OutlinedTextField(amount, { amount = it }, label = { Text(t("amount")) }, supportingText = { Text(t("amountExample")) }, isError = amount.isNotEmpty() && parseCents(amount) == null, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii), modifier = Modifier.weight(1f))
+       if (plan) Spacer(Modifier.weight(1f)) else OutlinedTextField(amount, { amount = it }, label = { Text(t("amount")) }, supportingText = { Text(t("amountExample")) }, isError = amount.isNotEmpty() && parseCents(amount) == null, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii), modifier = Modifier.weight(1f))
        Box(Modifier.width(120.dp).padding(top = 8.dp)) {
         OutlinedButton(onClick = { currencyMenu = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(4.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 16.dp)) { Text("$currency ▾") }
         DropdownMenu(currencyMenu, { currencyMenu = false }, modifier = Modifier.heightIn(max = 340.dp)) {
@@ -291,12 +343,24 @@ class MainActivity: ComponentActivity() {
         }
        }
       }
-      OutlinedButton(onClick = { DatePickerDialog(this@MainActivity, { _, y, m, d -> date = LocalDate.of(y, m + 1, d) }, date.year, date.monthValue - 1, date.dayOfMonth).show() }, modifier = Modifier.fillMaxWidth()) { Text("${t("date")}: ${date.format(dateFormat(lang))}") }
-      Box { OutlinedButton(onClick = { cycles = true }, modifier = Modifier.fillMaxWidth()) { Text("${t("cycle")}: ${t(cycle.name)}") }; DropdownMenu(cycles, { cycles = false }) { Cycle.entries.forEach { c -> DropdownMenuItem(text = { Text(t(c.name)) }, onClick = { cycle = c; cycles = false }) } } }
+      if (!plan) OutlinedButton(onClick = { DatePickerDialog(this@MainActivity, { _, y, m, d -> date = LocalDate.of(y, m + 1, d) }, date.year, date.monthValue - 1, date.dayOfMonth).show() }, modifier = Modifier.fillMaxWidth()) { Text("${t("date")}: ${date.format(dateFormat(lang))}") }
+      Box { OutlinedButton(onClick = { cycles = true }, modifier = Modifier.fillMaxWidth()) { Text("${t("cycle")}: ${t(cycle.name)}") }; DropdownMenu(cycles, { cycles = false }) { Cycle.entries.forEach { c -> DropdownMenuItem(text = { Text(t(c.name)) }, onClick = {
+       cycle = c; cycles = false
+      }) } } }
       OutlinedTextField(link, { name = nameAfterLinkEdit(name,it,nameManuallyEdited); link = it }, label = { Text(t("link")) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth(), maxLines = 3)
       HorizontalDivider()
-      Row(verticalAlignment = Alignment.CenterVertically) { Text(t("reminder"), Modifier.weight(1f), fontWeight = FontWeight.SemiBold); Switch(reminder, { reminder = it }) }
-      if (reminder) {
+      OutlinedTextField(reference, { if (it.length <= MAX_PAYMENT_REFERENCE) reference = it },
+       label = { Text(t("paymentReference")) }, modifier = Modifier.fillMaxWidth(), maxLines = 4)
+      if (reference.isNotBlank()) CopyReference(reference, lang)
+      if (plan) {
+       InstallmentGenerator(date, currency, lang, MAX_INSTALLMENTS - rows.size,
+        Installment(date = date, cents = 0, reminder = reminder,
+         daysBefore = days.toIntOrNull()?.coerceIn(0, 365) ?: 1, hour = hour, minute = minute),
+        onGenerate = { generated -> rows = rows + generated.map { InstallmentDraft(it) } })
+       InstallmentFields(rows, currency, lang) { rows = it }
+      }
+      else Row(verticalAlignment = Alignment.CenterVertically) { Text(t("reminder"), Modifier.weight(1f), fontWeight = FontWeight.SemiBold); Switch(reminder, { reminder = it }) }
+      if (!plan && reminder) {
        val reminderDate = date.minusDays((days.toLongOrNull() ?: 1L).coerceIn(0, 365))
        OutlinedButton(onClick = {
         val picker = DatePickerDialog(this@MainActivity, { _, y, m, d -> days = java.time.temporal.ChronoUnit.DAYS.between(LocalDate.of(y, m + 1, d), date).toString() }, reminderDate.year, reminderDate.monthValue - 1, reminderDate.dayOfMonth)

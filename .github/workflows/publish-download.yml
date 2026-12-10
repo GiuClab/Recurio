@@ -1,64 +1,96 @@
-name: Publish verified APK
+name: Build signed Android release
 on:
   push:
     branches: [main]
-    paths: [distribution/download.json]
+    paths: [distribution/release-request.txt]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the verified APK as the latest GitHub release
+        type: boolean
+        default: false
 permissions:
   contents: read
-  actions: read
 jobs:
+  sign:
+    if: github.ref == 'refs/heads/main'
+    environment: android-release
+    outputs:
+      version: ${{ steps.sign.outputs.version }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4.8.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          packages: platform-tools platforms;android-35 build-tools;35.0.0
+      - run: bash gradlew testDebugUnitTest lintRelease assembleRelease --no-daemon
+      - name: Sign and verify against the approved certificate
+        id: sign
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ vars.ANDROID_KEY_ALIAS }}
+          EXPECTED_CERT: ${{ vars.ANDROID_SIGNER_SHA256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${KEYSTORE_B64:?Missing Android keystore}" "${KS_PASS:?Missing keystore password}"
+          : "${KEY_PASS:?Missing key password}" "${KEY_ALIAS:?Missing key alias}"
+          [[ "$EXPECTED_CERT" =~ ^[[:xdigit:]]{64}$ ]]
+          keystore=$(mktemp "$RUNNER_TEMP/recurio-keystore.XXXXXX")
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$keystore"
+          unset KEYSTORE_B64
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p signed
+          "$tools/zipalign" -P 16 -f 4 app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/recurio-aligned.apk"
+          "$tools/apksigner" sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KS_PASS --key-pass env:KEY_PASS --v4-signing-enabled false \
+            --out signed/Recurio-release.apk "$RUNNER_TEMP/recurio-aligned.apk"
+          verification=$("$tools/apksigner" verify --verbose --print-certs -Werr signed/Recurio-release.apk)
+          actual=$(awk -F ': ' '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($2)}' <<< "$verification")
+          [[ "$actual" == "${EXPECTED_CERT,,}" ]]
+          version=$("$tools/aapt" dump badging signed/Recurio-release.apk | sed -n "s/^package:.* versionName='\([0-9.]*\)'.*/\1/p")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$(cat distribution/release-request.txt)" == "v$version" ]]
+          fi
+          mv signed/Recurio-release.apk "signed/Recurio-v$version.apk"
+          (cd signed && sha256sum "Recurio-v$version.apk" > SHA256SUMS.txt)
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Recurio-signed-release
+          path: signed/
+          if-no-files-found: error
   publish:
+    needs: sign
+    if: github.event_name == 'push' || inputs.publish
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          fetch-depth: 0
-      - name: Verify build provenance and download exact APK
+          name: Recurio-signed-release
+          path: signed
+      - name: Publish new version without overwriting existing releases
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.sign.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          manifest=distribution/download.json
-          run=$(jq -r .run_id "$manifest")
-          artifact=$(jq -r .artifact_id "$manifest")
-          source=$(jq -r .source_commit "$manifest")
-          expected=$(jq -r .sha256 "$manifest")
-          filename=$(jq -r .filename "$manifest")
-          [[ "$run" =~ ^[0-9]+$ && "$artifact" =~ ^[0-9]+$ ]]
-          [[ "$source" =~ ^[a-f0-9]{40}$ && "$expected" =~ ^[a-f0-9]{64}$ ]]
-          [[ "$filename" =~ ^Recurio-[A-Za-z0-9.-]+\.apk$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "$RUNNER_TEMP/run.json"
-          jq -e --arg source "$source" '.conclusion == "success" and .head_sha == $source' "$RUNNER_TEMP/run.json"
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact" > "$RUNNER_TEMP/artifact.json"
-          jq -e --argjson run "$run" --arg source "$source" '.workflow_run.id == $run and .workflow_run.head_sha == $source and .expired == false' "$RUNNER_TEMP/artifact.json"
-          git diff --exit-code "$source" HEAD -- app build.gradle.kts settings.gradle.kts gradle.properties gradle catalog
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/apk.zip"
-          unzip -p "$RUNNER_TEMP/apk.zip" app-debug.apk > "$filename"
-          printf '%s  %s\n' "$expected" "$filename" > SHA256SUMS.txt
-          sha256sum --check SHA256SUMS.txt
-          unzip -t "$filename" > /dev/null
-      - name: Publish APK and checksum
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          filename=$(jq -r .filename distribution/download.json)
-          tag=$(jq -r .tag distribution/download.json)
-          title=$(jq -r .title distribution/download.json)
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
-          if gh release view "$tag" > /dev/null 2>&1; then
-            expected_tag=$(jq -r .previous_tag_commit distribution/download.json)
-            current_tag=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)
-            [[ "$current_tag" == "$expected_tag" || "$current_tag" == "$GITHUB_SHA" ]]
-            gh release upload "$tag" "$filename" SHA256SUMS.txt --clobber
-            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" -f sha="$GITHUB_SHA" -F force=true
-            gh release edit "$tag" --title "$title" --notes-file distribution/DOWNLOAD_NOTES.md --latest
-          else
-            gh release create "$tag" "$filename" SHA256SUMS.txt --target "$GITHUB_SHA" --latest --title "$title" --notes-file distribution/DOWNLOAD_NOTES.md
-          fi
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          (cd signed && sha256sum --check SHA256SUMS.txt)
+          gh release create "v$VERSION" "signed/Recurio-v$VERSION.apk" signed/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "Recurio v$VERSION" \
+            --notes "Android APK. Before replacing v1.0, export an encrypted backup from the app. A different signing certificate may require uninstalling v1.0 before restoring that backup. See the repository signing and migration guide."

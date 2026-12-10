@@ -36,15 +36,30 @@ object Reminders {
   val millis = now.toInstant().toEpochMilli()
   // Reopening or rebooting must not discard a reminder delayed by Android.
   val at = if (previous in (millis - 86400000)..millis && previous > 0) millis + 5000
-   else p.nextReminder(now)?.toInstant()?.toEpochMilli() ?: return
+   else p.nextReminder(now)?.toInstant()?.toEpochMilli() ?: run {
+    prefs.edit().remove("scheduled_${p.id}").apply()
+    return
+   }
   prefs.edit().putLong("scheduled_${p.id}", at).apply()
   alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending(ctx, p.id))
  }
- fun all(ctx: Context) { Storage(ctx).read().forEach { schedule(ctx, it) } }
- fun notify(ctx: Context, id: String, title: String, body: String, icon: Bitmap? = null) {
+ fun cancelPayment(ctx: Context, payment: Payment) {
+  cancel(ctx, payment.id)
+  payment.scheduledPayments().filter { it.id != payment.id }.forEach { cancel(ctx, it.id) }
+ }
+ fun all(ctx: Context) {
+  val storage = Storage(ctx)
+  val scheduled = storage.read().flatMap { it.scheduledPayments() }.associateBy { it.id }
+  storage.prefs.all.keys.filter { it.startsWith("scheduled_") }.forEach { key ->
+   val id = key.removePrefix("scheduled_")
+   if (id !in scheduled) cancel(ctx, id)
+  }
+  scheduled.values.forEach { schedule(ctx, it) }
+ }
+ fun notify(ctx: Context, id: String, title: String, body: String, icon: Bitmap? = null, paymentId: String = id) {
   channel(ctx)
   if (!NotificationManagerCompat.from(ctx).areNotificationsEnabled()) return
-  val launch = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java).setAction(id).putExtra("payment_id", id), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+  val launch = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java).setAction(id).putExtra("payment_id", paymentId), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
   val n = NotificationCompat.Builder(ctx, CHANNEL).setSmallIcon(R.drawable.ic_notification)
    .setContentTitle(title).setContentText(body).setStyle(NotificationCompat.BigTextStyle().bigText(body))
    .setLargeIcon(icon).setContentIntent(launch).setAutoCancel(true)
@@ -55,12 +70,17 @@ object Reminders {
 }
 class ReminderReceiver: BroadcastReceiver() {
  override fun onReceive(ctx: Context, intent: Intent) {
-  val p = runCatching { Storage(ctx).read().firstOrNull { it.id == intent.action } }.getOrNull() ?: return
+  val match = runCatching {
+   Storage(ctx).read().firstNotNullOfOrNull { payment ->
+    payment.scheduledPayments().firstOrNull { it.id == intent.action }?.let { payment.id to it }
+   }
+  }.getOrNull() ?: return
+  val (paymentId, p) = match
   if (!p.active || !p.reminder) return
   val lang = Storage(ctx).prefs.getString("language", "en") ?: "en"
   // Use only bundled or cached icons: receiving a reminder never starts a network request.
   Storage(ctx).prefs.edit().remove("scheduled_${p.id}").apply()
-  Reminders.notify(ctx, p.id, p.name, reminderBody(p, lang), ReminderIcons.load(ctx, p))
+  Reminders.notify(ctx, p.id, p.name, reminderBody(p, lang), ReminderIcons.load(ctx, p), paymentId)
   Reminders.schedule(ctx, p)
  }
 }

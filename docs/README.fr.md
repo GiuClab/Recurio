@@ -1,7 +1,7 @@
 # Recurio — by GiuClab
 Tous vos paiements au même endroit. Aperçu gratuit et open source pour Android 8+, GPL-3.0-or-later.
 
-Télécharger [Recurio-v1.0.apk](https://github.com/GiuClab/Recurio/releases/download/v1.0/Recurio-v1.0.apk). Les notifications affichent icône, montant et devise. La version interne est 1.0. La fenêtre À propos utilise des espacements plus compacts et regroupe logo et version. La signature de débogage diffère de celle de l’ancien APK. Si Android refuse la mise à jour, sauvegardez les données avant de désinstaller l’ancienne application. [Détails](../distribution/DOWNLOAD_NOTES.md).
+[Télécharger Recurio sur GitHub](https://github.com/GiuClab/Recurio/releases/latest). Avant de passer de la v1.0 à la nouvelle version, exportez une sauvegarde chiffrée. Si Android refuse la mise à jour à cause d’une signature différente, conservez la sauvegarde avant de désinstaller l’ancienne application. [Signature et migration](release-signing.md).
 
 
 ## Fonctions

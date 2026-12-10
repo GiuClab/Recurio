@@ -31,3 +31,7 @@ Local live data remains in Android's private application storage without added d
 References: https://developer.android.com/privacy-and-security/cryptography and https://developer.android.com/training/data-storage/shared/documents-files . No independent security audit or physical-device file-provider interoperability test is claimed for this preview.
 
 From alpha08 the UI and reader accept passwords of at least 5 characters. Older backups with longer passwords remain readable. Backups created with 5–9-character passwords require alpha08 or later to restore through the app. The container version and cryptographic parameters are unchanged. Incorrect-password/authentication errors are presented separately from export password confirmation and file/format errors.
+
+Backups with installment plans use payload version 2. After each payment record, version 2 stores a 32-bit installment count followed by each row: UTF ID, 64-bit epoch day, 64-bit cents, paid and reminder booleans, and 32-bit days before, hour and minute. The header and authenticated encryption are unchanged. Recurio 1.1 reads both versions and exports version 1 when there are no installment plans. Recurio 1.0 cannot restore version 2.
+
+When any payment has a reference, payload version 3 appends that UTF string after each record’s installment data. Readers support versions 1 to 3. Older apps cannot restore version 3.
