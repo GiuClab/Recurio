@@ -13,3 +13,5 @@ The PR build verifies debug and unsigned release variants without production sec
 - [Android app signing](https://developer.android.com/studio/publish/app-signing)
 - [APK signature tools](https://developer.android.com/tools/apksigner)
 - [Google Play Protect](https://support.google.com/googleplay/answer/2812853)
+
+An approved update to `distribution/release-request.txt` on `main` also requests publication. Its tag must match the built APK version. The signing environment gates both entry points.

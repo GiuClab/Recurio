@@ -1,5 +1,8 @@
 name: Build signed Android release
 on:
+  push:
+    branches: [main]
+    paths: [distribution/release-request.txt]
   workflow_dispatch:
     inputs:
       publish:
@@ -57,6 +60,9 @@ jobs:
           [[ "$actual" == "${EXPECTED_CERT,,}" ]]
           version=$("$tools/aapt" dump badging signed/Recurio-release.apk | sed -n "s/^package:.* versionName='\([0-9.]*\)'.*/\1/p")
           [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$(cat distribution/release-request.txt)" == "v$version" ]]
+          fi
           mv signed/Recurio-release.apk "signed/Recurio-v$version.apk"
           (cd signed && sha256sum "Recurio-v$version.apk" > SHA256SUMS.txt)
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
@@ -67,7 +73,7 @@ jobs:
           if-no-files-found: error
   publish:
     needs: sign
-    if: inputs.publish
+    if: github.event_name == 'push' || inputs.publish
     runs-on: ubuntu-latest
     permissions:
       contents: write
