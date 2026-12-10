@@ -26,7 +26,7 @@ object Backup {
   require(payments.size <= MAX_RECORDS && payments.map { it.id }.toSet().size == payments.size)
   payments.forEach { p ->
    require(p.id.length in 1..128 && p.name.isNotBlank() && p.name.length <= 120)
-   require(p.currency.length == 3)
+   require(p.currency.length == 3 && p.reference.length <= MAX_PAYMENT_REFERENCE)
    if (p.isPlan) {
     require(p.installments.size in 1..MAX_INSTALLMENTS && p.cents == p.installments.sumOf { it.cents })
     require(p.installments.map { it.id }.toSet().size == p.installments.size)
@@ -48,13 +48,17 @@ object Backup {
    override fun write(b: ByteArray, off: Int, len: Int) {require(size().toLong()+len<=MAX_BYTES);super.write(b,off,len)}
   }
   DataOutputStream(out).use { d ->
-   val version = if (payments.any { it.isPlan }) 2 else 1
+   val version = when {
+    payments.any { it.reference.isNotEmpty() } -> 3
+    payments.any { it.isPlan } -> 2
+    else -> 1
+   }
    d.writeInt(version); d.writeInt(payments.size)
    payments.forEach { p ->
     d.writeUTF(p.id); d.writeUTF(p.name); d.writeLong(p.cents); d.writeUTF(p.currency)
     d.writeLong(p.anchor.toEpochDay()); d.writeUTF(p.cycle.name); d.writeUTF(p.link)
     d.writeBoolean(p.reminder); d.writeInt(p.daysBefore); d.writeInt(p.hour); d.writeInt(p.minute); d.writeBoolean(p.active)
-    if (version == 2) {
+    if (version >= 2) {
      d.writeInt(p.installments.size)
      p.installments.forEach { row ->
       d.writeUTF(row.id); d.writeLong(row.date.toEpochDay()); d.writeLong(row.cents)
@@ -62,6 +66,7 @@ object Backup {
       d.writeInt(row.daysBefore); d.writeInt(row.hour); d.writeInt(row.minute)
      }
     }
+    if (version >= 3) d.writeUTF(p.reference)
    }
   }
   return out.toByteArray().also { require(it.size <= MAX_BYTES) }
@@ -69,19 +74,19 @@ object Backup {
  private fun decode(bytes: ByteArray): List<Payment> {
   require(bytes.size <= MAX_BYTES)
   return DataInputStream(ByteArrayInputStream(bytes)).use { d ->
-   val version = d.readInt(); require(version in 1..2)
+   val version = d.readInt(); require(version in 1..3)
    val count = d.readInt(); require(count in 0..MAX_RECORDS)
    fun bool(): Boolean { val value = d.readUnsignedByte(); require(value in 0..1); return value == 1 }
    val payments = List(count) {
     val payment = Payment(id=d.readUTF(), name=d.readUTF(), cents=d.readLong(), currency=d.readUTF(), anchor=LocalDate.ofEpochDay(d.readLong()), cycle=Cycle.valueOf(d.readUTF()), link=d.readUTF(), reminder=bool(), daysBefore=d.readInt(), hour=d.readInt(), minute=d.readInt(), active=bool())
-    val installments = if (version == 2) {
+    val installments = if (version >= 2) {
      val size = d.readInt(); require(size in 0..MAX_INSTALLMENTS)
      List(size) {
       Installment(d.readUTF(), LocalDate.ofEpochDay(d.readLong()), d.readLong(), bool(), bool(),
        d.readInt(), d.readInt(), d.readInt())
      }
     } else emptyList()
-    payment.copy(installments = installments)
+    payment.copy(installments = installments, reference = if (version >= 3) d.readUTF() else "")
    }
    require(d.read() == -1); validate(payments); payments
   }

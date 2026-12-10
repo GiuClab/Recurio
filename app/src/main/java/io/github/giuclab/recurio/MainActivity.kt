@@ -29,6 +29,8 @@ import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
@@ -113,6 +115,7 @@ class MainActivity: ComponentActivity() {
    catch (_: Exception) { message = t("writeError"); false }
   }
   var calendar by remember { mutableStateOf(false) }
+  var summaryId by rememberSaveable { mutableStateOf<String?>(null) }
   Surface(modifier = Modifier.fillMaxSize(), color = Background) {
    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -160,28 +163,30 @@ class MainActivity: ComponentActivity() {
      }
      if (payments.isEmpty()) item { OutlinedCard(shape = RoundedCornerShape(14.dp)) { Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Text(t("empty"), fontWeight = FontWeight.SemiBold); Text(t("emptyHelp"), color = Muted) } } }
      items(orderedPayments(payments, order, LocalDate.now(), lang), key = { it.id }) { p ->
-      OutlinedCard(onClick = { if (!readError) editor = p }, shape = RoundedCornerShape(14.dp), colors = CardDefaults.outlinedCardColors(containerColor = Color.White)) {
+      OutlinedCard(onClick = { if (p.isPlan) summaryId = p.id else if (!readError) editor = p }, shape = RoundedCornerShape(14.dp), colors = CardDefaults.outlinedCardColors(containerColor = Color.White)) {
        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
          SiteIcon(p.link, p.name, allowIconNetwork)
-         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) { Text(p.name, fontWeight = FontWeight.SemiBold); Text(t(p.cycle.name), color = Muted, fontSize = 12.sp) }
+         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) { Text(p.name, fontWeight = FontWeight.SemiBold); if (!p.isPlan) Text(t(p.cycle.name), color = Muted, fontSize = 12.sp) }
          Text(money(p.cents, p.currency, lang), fontWeight = FontWeight.Bold)
+         if (p.isPlan) TextButton(onClick = { summaryId = p.id }) { Text("+", modifier = Modifier.semantics {
+          contentDescription = t("showInstallments")
+         }) }
         }
-        if (p.isPlan) {
-         Text("${t("paid")}: ${money(p.paidCents, p.currency, lang)}", color = Muted)
-         Text("${t("remaining")}: ${money(p.cents - p.paidCents, p.currency, lang)}", color = Muted)
-        } else Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (!p.isPlan) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
          if(p.reminder) {
           Text("${t("reminder")} ${"%02d:%02d".format(Locale.ROOT,p.hour,p.minute)}",color=Muted,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
           Text(reminderAdvanceText(lang,p.daysBefore),color=Muted,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
          } else Text(t("reminderOff"),color=Muted,fontSize=11.sp)
         }
         val due = p.nextOnOrAfter(LocalDate.now())
-        Text(if (!p.active) t("paused") else if (p.isPlan && p.paidCents == p.cents) t("paid") else due?.format(dateFormat(lang)) ?: t("past"), color = if (!p.active) Muted else Blue, fontSize = 13.sp)
+        Text(if (!p.active) t("paused") else due?.format(dateFormat(lang)) ?: t("past"), color = if (!p.active) Muted else Blue, fontSize = 13.sp)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
          if (p.link.isNotBlank()) TextButton(onClick = { open(p.link, lang) }, contentPadding = PaddingValues(0.dp), modifier = Modifier.weight(1f)) { Text(t("open"), modifier = Modifier.fillMaxWidth()) }
          else Spacer(Modifier.weight(1f))
          TextButton(onClick = { editor = p }, enabled = !readError) { Text(t("editShort"), fontSize = 12.sp) }
+        }
         }
        }
       }
@@ -189,6 +194,10 @@ class MainActivity: ComponentActivity() {
      item { Text("Recurio v${BuildConfig.VERSION_NAME} — © 2026 GiuClab", color = Muted, fontSize = 11.sp, lineHeight = 16.sp) }
     }
    }
+  }
+  payments.firstOrNull { it.id == summaryId }?.let { plan ->
+   InstallmentSummary(plan, lang, onClose = { summaryId = null },
+    onEdit = { summaryId = null; editor = plan }, canEdit = !readError, onOpenLink = { open(plan.link, lang) })
   }
   if (calendar) PaymentCalendar(payments, lang, onClose = { calendar = false }, onOpen = {
    calendar = false
@@ -274,6 +283,7 @@ class MainActivity: ComponentActivity() {
   var active by remember { mutableStateOf(initial.active) }; var error by remember { mutableStateOf<String?>(null) }; var delete by remember { mutableStateOf(false) }
   var catalogOpen by remember { mutableStateOf(false) }; var catalogQuery by remember { mutableStateOf("") }
   var cycles by remember { mutableStateOf(false) }; var currencyMenu by remember { mutableStateOf(false) }
+  var reference by remember { mutableStateOf(initial.reference) }
   var rows by remember { mutableStateOf(initial.installments.map { InstallmentDraft(it) }) }
   val plan = cycle == Cycle.INSTALLMENTS
   val iconHost = Catalog.host(link)
@@ -301,7 +311,7 @@ class MainActivity: ComponentActivity() {
        advance == null || advance !in 0..365 -> "invalidDays"
        else -> null
       }
-      if (error == null) onSave(initial.copy(name = name.trim(), cents = cents!!, currency = curr, anchor = installments.minOfOrNull { it.date } ?: date, cycle = cycle, link = normalizedLink!!, reminder = reminder, daysBefore = advance!!, hour = hour, minute = minute, active = active, installments = installments))
+      if (error == null) onSave(initial.copy(name = name.trim(), cents = cents!!, currency = curr, anchor = installments.minOfOrNull { it.date } ?: date, cycle = cycle, link = normalizedLink!!, reminder = reminder, daysBefore = advance!!, hour = hour, minute = minute, active = active, installments = installments, reference = reference))
      }) { Text(t("save"), fontWeight = FontWeight.Bold) } }
      Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
       Row(verticalAlignment = Alignment.CenterVertically) { SiteIcon(link, name, icons, debounce = true); Text(name.ifBlank { "Recurio" }, Modifier.padding(start = 12.dp), fontSize = 23.sp, fontWeight = FontWeight.Bold) }
@@ -335,15 +345,20 @@ class MainActivity: ComponentActivity() {
       }
       if (!plan) OutlinedButton(onClick = { DatePickerDialog(this@MainActivity, { _, y, m, d -> date = LocalDate.of(y, m + 1, d) }, date.year, date.monthValue - 1, date.dayOfMonth).show() }, modifier = Modifier.fillMaxWidth()) { Text("${t("date")}: ${date.format(dateFormat(lang))}") }
       Box { OutlinedButton(onClick = { cycles = true }, modifier = Modifier.fillMaxWidth()) { Text("${t("cycle")}: ${t(cycle.name)}") }; DropdownMenu(cycles, { cycles = false }) { Cycle.entries.forEach { c -> DropdownMenuItem(text = { Text(t(c.name)) }, onClick = {
-       if (c == Cycle.INSTALLMENTS && rows.isEmpty()) {
-        rows = listOf(InstallmentDraft(Installment(date = date, cents = parseCents(amount) ?: 0L,
-         reminder = reminder, daysBefore = days.toIntOrNull()?.coerceIn(0, 365) ?: 1, hour = hour, minute = minute)))
-       }
        cycle = c; cycles = false
       }) } } }
       OutlinedTextField(link, { name = nameAfterLinkEdit(name,it,nameManuallyEdited); link = it }, label = { Text(t("link")) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth(), maxLines = 3)
       HorizontalDivider()
-      if (plan) InstallmentFields(rows, currency, lang) { rows = it }
+      OutlinedTextField(reference, { if (it.length <= MAX_PAYMENT_REFERENCE) reference = it },
+       label = { Text(t("paymentReference")) }, modifier = Modifier.fillMaxWidth(), maxLines = 4)
+      if (reference.isNotBlank()) CopyReference(reference, lang)
+      if (plan) {
+       InstallmentGenerator(date, currency, lang, MAX_INSTALLMENTS - rows.size,
+        Installment(date = date, cents = 0, reminder = reminder,
+         daysBefore = days.toIntOrNull()?.coerceIn(0, 365) ?: 1, hour = hour, minute = minute),
+        onGenerate = { generated -> rows = rows + generated.map { InstallmentDraft(it) } })
+       InstallmentFields(rows, currency, lang) { rows = it }
+      }
       else Row(verticalAlignment = Alignment.CenterVertically) { Text(t("reminder"), Modifier.weight(1f), fontWeight = FontWeight.SemiBold); Switch(reminder, { reminder = it }) }
       if (!plan && reminder) {
        val reminderDate = date.minusDays((days.toLongOrNull() ?: 1L).coerceIn(0, 365))

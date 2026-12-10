@@ -17,7 +17,7 @@ class Storage(private val ctx: Context) {
   return (0 until array.length()).map { i -> val p = array.getJSONObject(i)
    Payment(p.getString("id"), p.getString("name"), p.getLong("cents"), p.getString("currency"),
     LocalDate.parse(p.getString("anchor")), Cycle.valueOf(p.getString("cycle")), p.getString("link"),
-    p.getBoolean("reminder"), p.getInt("days"), p.getInt("hour"), p.getInt("minute"), p.getBoolean("active"), readInstallments(p))
+    p.getBoolean("reminder"), p.getInt("days"), p.getInt("hour"), p.getInt("minute"), p.getBoolean("active"), readInstallments(p), p.optString("reference"))
   }
  }
  private fun readInstallments(payment: JSONObject): List<Installment> {
@@ -34,7 +34,7 @@ class Storage(private val ctx: Context) {
   val a = JSONArray(); payments.forEach { p -> a.put(JSONObject().put("id", p.id).put("name", p.name)
    .put("cents", p.cents).put("currency", p.currency).put("anchor", p.anchor.toString())
    .put("cycle", p.cycle.name).put("link", p.link).put("reminder", p.reminder).put("days", p.daysBefore)
-   .put("hour", p.hour).put("minute", p.minute).put("active", p.active).put("installments", JSONArray().apply {
+   .put("hour", p.hour).put("minute", p.minute).put("active", p.active).put("reference", p.reference).put("installments", JSONArray().apply {
     p.installments.forEach { row ->
      put(JSONObject().put("id", row.id).put("date", row.date.toString()).put("cents", row.cents)
       .put("paid", row.paid).put("reminder", row.reminder).put("days", row.daysBefore)

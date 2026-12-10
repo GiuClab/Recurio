@@ -3,6 +3,9 @@ package io.github.giuclab.recurio
 
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -84,6 +87,104 @@ internal fun InstallmentFields(rows: List<InstallmentDraft>, currency: String, l
  OutlinedButton(onClick = {
   update(rows + InstallmentDraft(Installment(date = rows.lastOrNull()?.row?.date ?: LocalDate.now(), cents = 0)))
  }, enabled = rows.size < MAX_INSTALLMENTS, modifier = Modifier.fillMaxWidth()) { Text(t("addInstallment")) }
+}
+
+@Composable
+internal fun InstallmentGenerator(
+ firstDate: LocalDate, currency: String, lang: String, available: Int,
+ defaults: Installment, onGenerate: (List<Installment>) -> Unit
+) {
+ if (available == 0) return
+ val context = LocalContext.current
+ val t = { key: String -> tr(lang, key) }
+ var date by remember(firstDate) { mutableStateOf(firstDate) }
+ var amount by remember { mutableStateOf("") }
+ var count by remember { mutableStateOf("") }
+ var frequency by remember { mutableStateOf(Cycle.MONTHLY) }
+ var menu by remember { mutableStateOf(false) }
+ var error by remember { mutableStateOf(false) }
+ OutlinedCard {
+  Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+   Text(t("generateInstallments"), style = MaterialTheme.typography.titleMedium)
+   Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    OutlinedTextField(amount, { amount = it; error = false },
+     label = { Text(t("installmentAmount")) }, singleLine = true,
+     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+    OutlinedTextField(count, { count = it; error = false },
+     label = { Text(t("installmentCount")) }, singleLine = true,
+     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+   }
+   OutlinedButton(onClick = {
+    DatePickerDialog(context, { _, y, m, d -> date = LocalDate.of(y, m + 1, d); error = false },
+     date.year, date.monthValue - 1, date.dayOfMonth).show()
+   }) { Text(t("firstInstallment") + " · " + date.format(dateFormat(lang))) }
+   Box {
+    OutlinedButton(onClick = { menu = true }) { Text(t(frequency.name) + " ▾") }
+    DropdownMenu(menu, { menu = false }) {
+     installmentFrequencies.forEach { option ->
+      DropdownMenuItem(text = { Text(t(option.name)) }, onClick = {
+       frequency = option; menu = false; error = false
+      })
+     }
+    }
+   }
+   val cents = parseCents(amount.replace(',', '.'))
+   val number = count.toIntOrNull()
+   if (cents != null && number != null && number in 1..available && acceptsCurrencyAmount(cents, currency)) {
+    Text(t("estimatedPlanTotal") + " · " + money(cents * number, currency, lang))
+   }
+   Text(t("estimateHelp"), style = MaterialTheme.typography.bodySmall)
+   if (error) Text(t("invalidGeneration") + " (1–$available)", color = MaterialTheme.colorScheme.error)
+   Button(onClick = {
+    val result = if (cents != null && number != null && number in 1..available)
+     generateInstallments(defaults.copy(date = date, cents = cents), number, frequency, currency)
+    else null
+    if (result == null) error = true
+    else {
+     onGenerate(result)
+     count = ""
+    }
+   }) { Text(t("addGeneratedInstallments")) }
+  }
+ }
+}
+
+@Composable
+internal fun CopyReference(reference: String, lang: String) {
+ val context = LocalContext.current
+ TextButton(onClick = {
+  context.getSystemService(ClipboardManager::class.java).setPrimaryClip(
+   ClipData.newPlainText(tr(lang, "paymentReference"), reference))
+  if (android.os.Build.VERSION.SDK_INT < 33) Toast.makeText(context, tr(lang, "referenceCopied"), Toast.LENGTH_SHORT).show()
+ }) { Text(tr(lang, "copyReference")) }
+}
+
+@Composable
+internal fun InstallmentSummary(p: Payment, lang: String, onClose: () -> Unit,
+ onEdit: () -> Unit, canEdit: Boolean, onOpenLink: () -> Unit) {
+ val t = { key: String -> tr(lang, key) }
+ AlertDialog(onDismissRequest = onClose, title = { Text(p.name) }, text = {
+  LazyColumn(Modifier.heightIn(max = 400.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+   item {
+    Text(t("planTotal") + " · " + money(p.cents, p.currency, lang))
+    Text(t("paid") + " · " + money(p.paidCents, p.currency, lang))
+    Text(t("remaining") + " · " + money(p.cents - p.paidCents, p.currency, lang))
+    if (!p.active) Text(t("paused"))
+    if (p.reference.isNotBlank()) {
+     Text(t("paymentReference"), style = MaterialTheme.typography.labelLarge)
+     Text(p.reference)
+     CopyReference(p.reference, lang)
+    }
+    if (p.link.isNotBlank()) TextButton(onClick = onOpenLink) { Text(t("open")) }
+   }
+   items(p.installments.sortedBy { it.date }, key = { it.id }) { row ->
+    HorizontalDivider()
+    Text(row.date.format(dateFormat(lang)) + " · " + money(row.cents, p.currency, lang))
+    Text(t(if (row.paid) "paid" else "unpaid"), style = MaterialTheme.typography.bodySmall)
+   }
+  }
+ }, confirmButton = { TextButton(onClick = onEdit, enabled = canEdit) { Text(t("editShort")) } },
+ dismissButton = { TextButton(onClick = onClose) { Text(t("close")) } })
 }
 
 private data class CalendarEntry(val parent: Payment, val date: LocalDate, val cents: Long, val paid: Boolean)

@@ -40,4 +40,27 @@ class InstallmentTest {
   val pass = "installment test password".toCharArray()
   assertEquals(payments, Backup.decrypt(Backup.encrypt(payments, pass), pass))
  }
+ @Test fun monthlyGenerationClampsButPreservesTheStartDay() {
+  val first = LocalDate.of(2026, 1, 31)
+  val rows = generateInstallments(Installment(date = first, cents = 999, daysBefore = 4), 20, Cycle.MONTHLY, "CHF")!!
+  assertEquals(20, rows.size)
+  assertEquals(listOf(first, LocalDate.of(2026, 2, 28), LocalDate.of(2026, 3, 31)), rows.take(3).map { it.date })
+  assertEquals(20, rows.map { it.id }.distinct().size)
+  assertTrue(rows.all { it.cents == 999L && it.daysBefore == 4 && !it.paid })
+ }
+
+ @Test fun generationChecksCurrencyAndScheduleBounds() {
+  val row = Installment(date = start, cents = 101)
+  assertEquals(start.plusWeeks(1), generateInstallments(row, 2, Cycle.WEEKLY, "EUR")!![1].date)
+  assertNull(generateInstallments(row, 2, Cycle.WEEKLY, "JPY"))
+  assertNull(generateInstallments(row, 2, Cycle.ONCE, "EUR"))
+  assertNull(generateInstallments(row, MAX_INSTALLMENTS + 1, Cycle.MONTHLY, "EUR"))
+  assertNull(generateInstallments(row.copy(date = LocalDate.of(2200, 12, 31)), 2, Cycle.MONTHLY, "EUR"))
+ }
+
+ @Test fun encryptedBackupPreservesExactPaymentReference() {
+  val payments = listOf(plan.copy(reference = "Rata 3 – contratto 0123"), plan.copy(id = "other"))
+  val pass = "installment test password".toCharArray()
+  assertEquals(payments, Backup.decrypt(Backup.encrypt(payments, pass), pass))
+ }
 }

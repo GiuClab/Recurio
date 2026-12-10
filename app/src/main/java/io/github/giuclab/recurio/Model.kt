@@ -73,6 +73,7 @@ object Catalog {
 }
 enum class Cycle { ONCE, WEEKLY, MONTHLY, QUARTERLY, YEARLY, INSTALLMENTS }
 const val MAX_INSTALLMENTS = 120
+const val MAX_PAYMENT_REFERENCE = 500
 
 data class Installment(
  val id: String = UUID.randomUUID().toString(),
@@ -85,7 +86,7 @@ data class Payment(
  val currency: String = "EUR", val anchor: LocalDate, val cycle: Cycle = Cycle.MONTHLY,
  val link: String = "", val reminder: Boolean = true, val daysBefore: Int = 1,
  val hour: Int = 9, val minute: Int = 0, val active: Boolean = true,
- val installments: List<Installment> = emptyList()
+ val installments: List<Installment> = emptyList(), val reference: String = ""
 ) {
  val isPlan get() = cycle == Cycle.INSTALLMENTS
  val paidCents get() = installments.filter { it.paid }.sumOf { it.cents }
@@ -126,6 +127,19 @@ data class Payment(
   }
  }
 }
+val installmentFrequencies = listOf(Cycle.WEEKLY, Cycle.MONTHLY, Cycle.QUARTERLY, Cycle.YEARLY)
+
+fun generateInstallments(template: Installment, count: Int, frequency: Cycle, currency: String): List<Installment>? {
+ if (count !in 1..MAX_INSTALLMENTS || frequency !in installmentFrequencies ||
+  template.date.year !in 1900..2200 || template.cents !in 1..99999999999L ||
+  !acceptsCurrencyAmount(template.cents, currency)) return null
+ val schedule = Payment(name = "", cents = template.cents, anchor = template.date, cycle = frequency)
+ if (schedule.occurrence(count.toLong() - 1).year > 2200) return null
+ return List(count) { index ->
+  template.copy(id = UUID.randomUUID().toString(), date = schedule.occurrence(index.toLong()), paid = false)
+ }
+}
+
 fun parseCents(value: String): Long? = runCatching {
  val input = value.trim()
  require(Regex("[0-9]+(?:\\.[0-9]{1,2})?").matches(input))

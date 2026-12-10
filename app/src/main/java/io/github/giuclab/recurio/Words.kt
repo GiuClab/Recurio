@@ -3,6 +3,19 @@ package io.github.giuclab.recurio
 
 val languages = linkedMapOf("en" to "English", "it" to "Italiano", "de" to "Deutsch", "fr" to "Français")
 private val words = mapOf(
+ "showInstallments" to listOf("Show installments", "Mostra le rate", "Raten anzeigen", "Afficher les échéances"),
+ "generateInstallments" to listOf("Generate installments", "Genera rate", "Raten erzeugen", "Générer les échéances"),
+ "addGeneratedInstallments" to listOf("Add generated installments", "Aggiungi le rate generate", "Erzeugte Raten hinzufügen", "Ajouter les échéances générées"),
+ "installmentAmount" to listOf("Amount per installment", "Importo per rata", "Betrag pro Rate", "Montant par échéance"),
+ "installmentCount" to listOf("Number of installments", "Numero di rate", "Anzahl der Raten", "Nombre d’échéances"),
+ "firstInstallment" to listOf("First installment", "Prima rata", "Erste Rate", "Première échéance"),
+ "estimatedPlanTotal" to listOf("Estimated total", "Totale stimato", "Geschätzter Gesamtbetrag", "Total estimé"),
+ "estimateHelp" to listOf("Adjust individual dates and amounts if interest or fees vary.", "Puoi modificare date e importi delle singole rate se cambiano interessi o spese.", "Passe die einzelnen Termine und Beträge an, wenn Zinsen oder Gebühren abweichen.", "Modifiez les dates et montants individuels si les intérêts ou frais varient."),
+ "invalidGeneration" to listOf("Check the amount, count and dates.", "Controlla importo, numero di rate e date.", "Prüfe Betrag, Anzahl und Termine.", "Vérifiez le montant, le nombre et les dates."),
+ "paymentReference" to listOf("Payment reference", "Causale del pagamento", "Verwendungszweck", "Motif du paiement"),
+ "copyReference" to listOf("Copy reference", "Copia causale", "Verwendungszweck kopieren", "Copier le motif"),
+ "referenceCopied" to listOf("Reference copied", "Causale copiata", "Verwendungszweck kopiert", "Motif copié"),
+ "unpaid" to listOf("Unpaid", "Da pagare", "Offen", "À payer"),
  "INSTALLMENTS" to listOf("Installment plan", "Piano rateale", "Ratenplan", "Paiement échelonné"),
  "installment" to listOf("Installment", "Rata", "Rate", "Échéance"),
  "addInstallment" to listOf("Add installment", "Aggiungi rata", "Rate hinzufügen", "Ajouter une échéance"),
