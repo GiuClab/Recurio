@@ -1,12 +1,19 @@
 name: Build signed Android release
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the verified APK as the latest GitHub release
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   sign:
     if: github.ref == 'refs/heads/main'
     environment: android-release
+    outputs:
+      version: ${{ steps.sign.outputs.version }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -21,6 +28,7 @@ jobs:
           packages: platform-tools platforms;android-35 build-tools;35.0.0
       - run: bash gradlew testDebugUnitTest lintRelease assembleRelease --no-daemon
       - name: Sign and verify against the approved certificate
+        id: sign
         shell: bash
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -47,9 +55,36 @@ jobs:
           verification=$("$tools/apksigner" verify --verbose --print-certs -Werr signed/Recurio-release.apk)
           actual=$(awk -F ': ' '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($2)}' <<< "$verification")
           [[ "$actual" == "${EXPECTED_CERT,,}" ]]
-          (cd signed && sha256sum Recurio-release.apk > SHA256SUMS.txt)
+          version=$("$tools/aapt" dump badging signed/Recurio-release.apk | sed -n "s/^package:.* versionName='\([0-9.]*\)'.*/\1/p")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          mv signed/Recurio-release.apk "signed/Recurio-v$version.apk"
+          (cd signed && sha256sum "Recurio-v$version.apk" > SHA256SUMS.txt)
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Recurio-signed-release
           path: signed/
           if-no-files-found: error
+  publish:
+    needs: sign
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: Recurio-signed-release
+          path: signed
+      - name: Publish new version without overwriting existing releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.sign.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          (cd signed && sha256sum --check SHA256SUMS.txt)
+          gh release create "v$VERSION" "signed/Recurio-v$VERSION.apk" signed/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "Recurio v$VERSION" \
+            --notes "Android APK. Before replacing v1.0, export an encrypted backup from the app. A different signing certificate may require uninstalling v1.0 before restoring that backup. See the repository signing and migration guide."
